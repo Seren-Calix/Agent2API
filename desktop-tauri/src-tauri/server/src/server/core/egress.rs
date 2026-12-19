@@ -43,7 +43,7 @@
 //! 是否还有在途请求持有该 Client 的 Arc 克隆（在途请求会正常跑完）。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -192,8 +192,49 @@ fn describe_proxy(proxy: &ResolvedProxy) -> &str {
 ///
 /// 抽出来是因为 `build_client`（显式出口）与 `build_system_proxy_client`
 /// （跟随系统代理）只差「代理怎么装」一段，超时 / UA / 连接池必须逐字一致。
+/// 系统 CA bundle 里的根证书（PEM 块），进程内只解析一次。
+///
+/// reqwest 的 rustls 后端只认内置 webpki 根，不读系统信任库；在出口代理
+/// 换发证书的环境（企业 MITM / 沙箱 egress）里，出站 HTTPS 会因
+/// UnknownIssuer 全灭。把 `SSL_CERT_FILE`（未设回退系统 bundle）里的
+/// 根证书补进信任集，与 curl / Python 的口径一致。读不到或解析失败
+/// 只降级为内置根，绝不 panic（release 是 panic=abort）。
+fn system_root_certificate_pems() -> &'static [String] {
+    static PEMS: OnceLock<Vec<String>> = OnceLock::new();
+    PEMS.get_or_init(|| {
+        let path = std::env::var("SSL_CERT_FILE")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "/etc/ssl/certs/ca-certificates.crt".to_string());
+        let Ok(bundle) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let mut pems = Vec::new();
+        let mut current = String::new();
+        for line in bundle.lines() {
+            if line.contains("BEGIN CERTIFICATE") {
+                current.clear();
+            }
+            if !current.is_empty() || line.contains("BEGIN CERTIFICATE") {
+                current.push_str(line);
+                current.push('\n');
+            }
+            if line.contains("END CERTIFICATE") && !current.is_empty() {
+                pems.push(std::mem::take(&mut current));
+            }
+        }
+        pems
+    })
+}
+
 fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    for pem in system_root_certificate_pems() {
+        if let Ok(cert) = reqwest::Certificate::from_pem(pem.as_bytes()) {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    builder
         .connect_timeout(Duration::from_millis(timeouts.connect_ms()))
         // 单次读取超时（等响应头 + 数据块间隔的传输层后备，取两项设置的大者）；
         // **没有**设总超时（.timeout()）—— 那会掐断 SSE 长连接。各阶段真正的

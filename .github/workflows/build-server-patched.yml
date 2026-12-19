@@ -1,0 +1,36 @@
+name: build-server-patched
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-tauri/src-tauri
+
+      - name: Build server
+        working-directory: desktop-tauri/src-tauri
+        run: cargo build --release -p agent2api-server
+
+      - name: Stage artifact
+        run: |
+          mkdir -p dist/ui
+          cp desktop-tauri/src-tauri/target/release/agent2api-server dist/
+          cp -r desktop-tauri/ui/. dist/ui/
+          ls -lh dist/agent2api-server dist/ui/index.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-server-patched
+          path: dist/
+          if-no-files-found: error
