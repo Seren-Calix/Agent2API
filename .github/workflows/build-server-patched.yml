@@ -17,6 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop-tauri/src-tauri
+          cache-on-failure: true
 
       - name: Build server
         working-directory: desktop-tauri/src-tauri
@@ -25,7 +26,7 @@ jobs:
       - name: Stage artifact
         run: |
           mkdir -p dist/ui
-          cp desktop-tauri/src-tauri/target/release/agent2api-server dist/
+          cp target/release/agent2api-server dist/
           cp -r desktop-tauri/ui/. dist/ui/
           ls -lh dist/agent2api-server dist/ui/index.html
 
